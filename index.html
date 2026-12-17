@@ -11,7 +11,7 @@ body.night{--bg:#10142a;--card:#1a2040;--fg:#e8e9f4;--sub:#a3a8c6;--line:#333b66
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif}
 main{max-width:640px;margin:0 auto;padding:12px 16px 48px;display:flex;flex-direction:column;gap:12px}
 header{display:flex;justify-content:space-between;align-items:center;gap:8px}
-h1{font-size:1.35rem;margin:0}h2{font-size:1rem;margin:0 0 8px}
+h1{font-size:1.35rem;margin:0}h2{font-size:1rem;margin:0 0 8px}h3{font-size:.875rem;color:var(--sub);margin:4px 0}
 section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
 button,select,input,textarea{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
 button{cursor:pointer;min-height:44px}
@@ -43,13 +43,54 @@ summary{cursor:pointer;font-weight:700}
 <body>
 <main id="app"></main>
 <script>
-const ROLES={villager:'村人',wolf:'人狼',seer:'占い師',medium:'霊能者',guard:'狩人',madman:'狂人'};
-const KEYS=Object.keys(ROLES);
+/* ===== 役職定義 =====
+   役職を足すときは ROLE_DEFS に1行追加する。
+   group: 役職の数の欄での分類（basic=基本 / special=特殊。特殊は折りたためる）
+   win  : 勝利陣営。どの陣営が勝ったとき、その役職のプレイヤーも勝者になるか
+   count: 陣営人数。勝敗判定の人数にどの陣営として数えるか
+          （例：狂人は win=人狼 だが count=人間。人数の上では人間として数える）
+   第3陣営は、村・狼どちらかの勝利条件が揃ったときに生存していれば、勝利を乗っ取る。
+   winIf: 第3陣営の勝利条件を変えたいとき用（任意）。(p, base) を受け取る。base は先に条件を満たした陣営（人間か人狼）。
+          省略時は「生存していること」。
+   count が「人狼」の役職は、占い・霊能で「人狼」と出て、人狼の襲撃対象にもならない。 */
+const TEAM={HUMAN:'人間',WOLF:'人狼',THIRD:'第3陣営'};
+const ROLE_DEFS={
+  villager:   {name:'村人',  group:'basic',win:TEAM.HUMAN,count:TEAM.HUMAN},
+  seer:       {name:'占い師',group:'basic',win:TEAM.HUMAN,count:TEAM.HUMAN},
+  medium:     {name:'霊能者',group:'basic',win:TEAM.HUMAN,count:TEAM.HUMAN},
+  guard:      {name:'狩人',  group:'basic',win:TEAM.HUMAN,count:TEAM.HUMAN},
+  wolf:       {name:'人狼',  group:'basic',win:TEAM.WOLF, count:TEAM.WOLF},
+  madman:     {name:'狂人',  group:'basic',win:TEAM.WOLF, count:TEAM.HUMAN},
+  informer:   {name:'内通者', group:'special',win:TEAM.WOLF, count:TEAM.HUMAN},
+  twins:      {name:'共有者',group:'special',win:TEAM.HUMAN,count:TEAM.HUMAN},
+  madtwins:   {name:'裏切りの共有者',group:'special',win:TEAM.WOLF, count:TEAM.HUMAN},
+  lovers:     {name:'恋人',group:'special',win:TEAM.THIRD, count:TEAM.HUMAN},
+  wolfchild:  {name:'人狼の子供',group:'special',win:TEAM.WOLF, count:TEAM.HUMAN},
+  spy:        {name:'スパイ',group:'special',win:TEAM.WOLF,count:TEAM.HUMAN},
+  hunter:     {name:'ハンター',group:'special',win:TEAM.HUMAN,count:TEAM.HUMAN},
+  tough:      {name:'タフガイ',group:'special',win:TEAM.HUMAN,count:TEAM.HUMAN},
+  dictator:   {name:'独裁者',group:'special',win:TEAM.HUMAN,count:TEAM.HUMAN},
+  counselor:  {name:'カウンセラー',group:'special',win:TEAM.HUMAN,count:TEAM.HUMAN},
+  illusionist:{name:'奇術師',group:'special',win:TEAM.HUMAN,count:TEAM.HUMAN},
+  traper:     {name:'罠師',group:'special',win:TEAM.HUMAN,count:TEAM.HUMAN},
+  knights:    {name:'騎士団',group:'special',win:TEAM.HUMAN,count:TEAM.HUMAN},
+  double:     {name:'影武者',group:'special',win:TEAM.HUMAN,count:TEAM.HUMAN},
+  fox:        {name:'妖狐',group:'special',win:TEAM.THIRD,count:TEAM.HUMAN},
+  god:        {name:'神様',group:'special',win:TEAM.THIRD,count:TEAM.HUMAN},
+  alonewolf:  {name:'一匹狼',group:'special',win:TEAM.THIRD,count:TEAM.WOLF,winIf:(p,base)=>p.alive&&base===TEAM.WOLF},   // 人狼として行動し、人狼勝利時に生存していれば勝利を横取りする
+  android:    {name:'アンドロイド',group:'special',win:TEAM.THIRD,count:TEAM.HUMAN,winIf:(p,base)=>androidWin(p,base)},
+};
+const KEYS=Object.keys(ROLE_DEFS);
+const ROLES=Object.fromEntries(KEYS.map(k=>[k,ROLE_DEFS[k].name]));
+const black=r=>ROLE_DEFS[r].count===TEAM.WOLF;
+const teamName=t=>t===TEAM.THIRD?t:t+'陣営';
+const wolfRoles=()=>KEYS.filter(black);
 // [村,占,霊,狩,狼,狂]
 const PRESET={5:[3,1,0,0,1,0],6:[4,1,0,0,1,0],7:[4,1,0,0,1,1],8:[4,1,1,0,2,0],9:[4,1,1,0,2,1],10:[5,1,1,0,2,1],11:[5,1,1,1,2,1],12:[6,1,1,1,2,1],13:[6,1,1,1,3,1]};
 const STORE='jinro-gm-v1';
-const fresh=()=>({screen:'setup',namesText:'',counts:{villager:0,wolf:0,seer:0,medium:0,guard:0,madman:0},custom:false,assign:[],discSec:300,voteSec:60,players:[],log:[]});
-let S=fresh(), hist=[], timer={remain:0,end:null}, logOpen=false, confirmReset=false;
+const zeroCounts=()=>Object.fromEntries(KEYS.map(k=>[k,0]));
+const fresh=()=>({screen:'setup',namesText:'',counts:zeroCounts(),blockedRoles:[],doubleAttack:false,illusionUsed:false,illusionUsedA:false,lastGuardA:null,also:[],deaths:[],pending:[],pick:{},night:{},custom:false,assign:[],discSec:300,voteSec:60,players:[],log:[]});
+let specialOpen=true,S=fresh(), hist=[], timer={remain:0,end:null}, logOpen=false, confirmReset=false;
 
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -60,11 +101,13 @@ const alive=()=>S.players.map((p,i)=>i).filter(i=>S.players[i].alive);
 const nm=i=>S.players[i].name;
 const holder=r=>S.players.findIndex(p=>p.role===r);
 const living=r=>S.players.some(p=>p.role===r&&p.alive);
-const hhmm=()=>new Date().toTimeString().slice(0,5);
-const log=t=>S.log.push(`[${hhmm()}] ${t}`);
+const log=t=>S.log.push(t);
+const logH=t=>S.log.push(t);   // 見出し行（■ N日目 / [昼] など）。出力時にインデントしない
+const logAlive=()=>log(`生存者（${alive().length}人）：${alive().map(nm).join('、')}`);
+const fmtLog=()=>S.log.map(l=>/^[■\[]/.test(l)?l:'  '+l.trimStart());
 
 function save(){try{localStorage.setItem(STORE,JSON.stringify({S,hist,timer}))}catch(e){}}
-function load(){try{const d=JSON.parse(localStorage.getItem(STORE));if(d&&d.S){S=d.S;hist=d.hist||[];timer=d.timer||timer}}catch(e){}}
+function load(){try{const d=JSON.parse(localStorage.getItem(STORE));if(d&&d.S){S=d.S;hist=d.hist||[];timer=d.timer||timer;S.counts={...zeroCounts(),...S.counts};S.pending=S.pending||[];S.pick=S.pick||{};S.blockedRoles=S.blockedRoles||[]}}catch(e){}}
 function snap(){hist.push(JSON.stringify(S));if(hist.length>150)hist.shift()}
 function undo(){if(!hist.length)return;const ph=S.phase+S.screen+!!S.runoff;S=JSON.parse(hist.pop());if(ph!==S.phase+S.screen+!!S.runoff)resetTimer()}
 
@@ -80,22 +123,28 @@ const timerBox=label=>`<section><h2>${label}タイマー</h2><div class="time ${
 <div class="btns" style="justify-content:center"><button data-act="tToggle" class="on">${timer.end?'一時停止':'スタート'}</button><button data-act="tAdd">+30秒</button><button data-act="tReset">リセット</button></div></section>`;
 
 /* ---------- 開始前 ---------- */
-function applyPreset(){const p=PRESET[names().length];if(!p)return;const [villager,seer,medium,guard,wolf,madman]=p;S.counts={villager,wolf,seer,medium,guard,madman}}
+function applyPreset(){const p=PRESET[names().length];if(!p)return;const [villager,seer,medium,guard,wolf,madman]=p;S.counts={...zeroCounts(),villager,wolf,seer,medium,guard,madman}}
 function problems(){
   const n=names(),c=S.counts,sum=KEYS.reduce((a,k)=>a+c[k],0),out=[];
   if(n.length<4)out.push('プレイヤーを4人以上入力してください。');
   if(new Set(n).size!==n.length)out.push('同じ名前があります。区別できる名前にしてください。');
   if(sum!==n.length)out.push(`役職の合計（${sum}）と人数（${n.length}）を合わせてください。`);
-  if(c.wolf<1)out.push('人狼を1人以上にしてください。');
-  else if(c.wolf*2>=n.length&&n.length)out.push('人狼は全体の半数より少なくしてください。');
+  const wn=wolfRoles().reduce((a,k)=>a+c[k],0);
+  if(wn<1)out.push('人狼陣営の役職を1人以上にしてください。');
+  else if(wn*2>=n.length&&n.length)out.push('人狼は全体の半数より少なくしてください。');
+  if(![0,2,3].includes(c.knights))out.push('騎士団は2人か3人にしてください。');
+  if(![0,2].includes(c.lovers))out.push('恋人は2人にしてください。');
+  if(c.android>1)out.push('アンドロイドは1人までです。');
   for(const k of ['seer','medium','guard'])if(c[k]>1)out.push(`${ROLES[k]}は1人までです。`);
   return out;
 }
 const assignOk=()=>S.assign.length===names().length&&KEYS.every(k=>S.assign.filter(r=>r===k).length===S.counts[k]);
+const roleRow=k=>`<div class="row"><span>${ROLES[k]}</span><span class="btns" style="align-items:center"><button data-act="dec" data-v="${k}" aria-label="${ROLES[k]}を減らす">−</button><b style="min-width:2ch;text-align:center">${S.counts[k]}</b><button data-act="inc" data-v="${k}" aria-label="${ROLES[k]}を増やす">＋</button></span></div>`;
 function setupRest(){
   const n=names(),pr=problems(),ready=!pr.length&&assignOk();
   return `<section><h2>役職の数</h2>
-${KEYS.map(k=>`<div class="row"><span>${ROLES[k]}</span><span class="btns" style="align-items:center"><button data-act="dec" data-v="${k}" aria-label="${ROLES[k]}を減らす">−</button><b style="min-width:2ch;text-align:center">${S.counts[k]}</b><button data-act="inc" data-v="${k}" aria-label="${ROLES[k]}を増やす">＋</button></span></div>`).join('')}
+<h3>基本</h3>${KEYS.filter(k=>ROLE_DEFS[k].group==='basic').map(roleRow).join('')}
+<details id="spd" ${specialOpen?'open':''}><summary>特殊</summary>${KEYS.filter(k=>ROLE_DEFS[k].group==='special').map(roleRow).join('')}</details>
 <p class="sub">5〜13人は編成表が自動で入ります。</p>
 <button data-act="preset" ${PRESET[n.length]?'':'disabled'}>編成表の数に戻す</button>
 ${pr.map(p=>`<p class="warn">${p}</p>`).join('')}</section>
@@ -111,87 +160,228 @@ function start(){
   snap();unlock();
   const n=names();
   S.players=n.map((name,i)=>({name,role:S.assign[i],alive:true,death:''}));
-  Object.assign(S,{screen:'game',day:1,phase:'night0',votes:{},runoff:null,night:{},lastGuard:null,executed:null,victim:null,checked:[],first:null,winner:null,log:[]});
+  Object.assign(S,{screen:'game',day:1,phase:'night0',votes:{},runoff:null,night:{},lastGuard:null,executed:null,deaths:[],pending:[],pick:{},execNote:null,doubleAttack:false,blockedRoles:[],illusionUsed:false,illusionUsedA:false,lastGuardA:null,also:[],checked:[],first:null,winner:null,log:[]});
+  S.startedAt=Date.now();S.endedAt=null;
+  logH('■ 初日の夜');
   log(`ゲーム開始（${n.length}人）`);
-  S.players.forEach(p=>log(`  ${p.name}：${ROLES[p.role]}`));
-  const s=holder('seer');
-  if(s>=0){S.first=pick(alive().filter(i=>i!==s&&S.players[i].role!=='wolf'));S.checked=[S.first];log(`初日占い：${nm(s)} → ${nm(S.first)}（人狼ではない）`)}
+  S.first=firstPick();S.checked=S.first===null?[]:[S.first];
 }
+function firstPick(){const s=holder('seer');return s<0?null:pick(alive().filter(i=>i!==s&&!seenBlack(i)&&!isRole(i,'fox')))}
 
 /* ---------- 進行 ---------- */
-function winner(){const a=alive(),w=a.filter(i=>S.players[i].role==='wolf').length;return w===0?'村人陣営':w>=a.length-w?'人狼陣営':null}
-function finish(){S.winner=winner();S.screen='end';timer.end=null;log(`勝敗決定：${S.winner}の勝利`)}
-function toDay(){S.phase='day';resetTimer();log(`--- ${S.day}日目 昼（議論） ---`)}
-function toVote(){S.phase='vote';S.votes={};S.runoff=null;resetTimer();log(`--- ${S.day}日目 投票 ---`)}
+const winOf=p=>p.win??ROLE_DEFS[p.role].win;   // カウンセラーに改心された人は p.win が人間になる
+const thirdOk=(p,base)=>{const d=ROLE_DEFS[p.role];return winOf(p)===TEAM.THIRD&&(d.winIf?d.winIf(p,base):p.alive)};
+// アンドロイド：自分とコピー元が生存した状態で、コピー元の勝利条件が満たされたら勝利
+function androidWin(p,base){
+  const t=S.players[p.src];
+  if(!p.alive||!t||!t.alive)return false;
+  return winOf(t)===TEAM.THIRD?thirdOk(t,base):winOf(t)===base;
+}
+function baseWinner(){
+  const num=t=>alive().filter(i=>ROLE_DEFS[S.players[i].role].count===t).length;
+  const w=num(TEAM.WOLF),h=num(TEAM.HUMAN);
+  return w===0?TEAM.HUMAN:w>=h?TEAM.WOLF:null;
+}
+function winner(){const base=baseWinner();return base&&S.players.some(p=>thirdOk(p,base))?TEAM.THIRD:base}
+const winners=()=>S.players.filter(p=>winOf(p)===TEAM.THIRD?(S.winner===TEAM.THIRD&&thirdOk(p,S.base)):winOf(p)===S.winner);
+const winLabel=p=>`${p.name}（${ROLES[p.role]}${p.as?'：'+ROLES[p.as]+'をコピー':''}・${p.alive?'生存':'死亡'}）`;
+function finish(){S.base=baseWinner();S.winner=winner();S.screen='end';S.endedAt=Date.now();timer.end=null;logH('■ 決着');log(`勝敗決定：${teamName(S.winner)}の勝利（${winners().map(winLabel).join('、')}）`)}
+function toDay(){S.phase='day';resetTimer();logH(`■ ${S.day}日目`);logH('[昼] 議論')}
+function toVote(){S.phase='vote';S.votes={};S.runoff=null;resetTimer();logH('[投票]')}
 const candidates=v=>(S.runoff||alive()).filter(i=>i!==v);
 function tally(){const t={};Object.values(S.votes).forEach(x=>t[x]=(t[x]||0)+1);return t}
+const fn=i=>S.players[i].as||S.players[i].role;   // 能力として扱う役職（アンドロイドはコピー先）
+const isRole=(i,r)=>fn(i)===r;
+const seenBlack=i=>black(fn(i));                   // 占い・霊能での見え方（アンドロイドはコピー先の色）
+const droid=()=>S.players.findIndex(p=>p.role==='android');
+const droidAct=r=>{const d=droid();return d>=0&&S.players[d].alive&&S.players[d].as===r};
+function kill(i,how,by){
+  const p=S.players[i];if(!p.alive)return;
+  p.alive=false;p.death=how;
+  if(S.phase==='night')S.deaths.push(i);
+  if(p.role==='hunter'||p.as==='hunter')S.pending.push(i);
+  if(p.role==='lovers')S.players.forEach((q,j)=>{if(q.role==='lovers'&&q.alive){log(`恋人の後追い：${q.name}`);kill(j,`${p.name}（恋人）の後追いで死亡`)}});
+  // アンドロイドは、コピー元が襲撃または処刑されると死亡する
+  if(by)S.players.forEach((q,j)=>{if(q.role==='android'&&q.src===i&&q.alive){
+    const w=by==='attack'?'襲撃':'処刑';
+    log(`アンドロイド（${q.name}）はコピー元（${p.name}）の${w}に伴い死亡`);
+    if(S.phase!=='night')S.also.push(j);
+    kill(j,`コピー元（${p.name}）の${w}に伴い死亡`);
+  }});
+}
 function closeVote(){
   const t=tally(),max=Math.max(...Object.values(t)),top=Object.keys(t).map(Number).filter(i=>t[i]===max);
   const label=S.runoff?'決選投票':'投票';
-  alive().forEach(v=>log(`  ${label}：${nm(v)} → ${nm(S.votes[v])}`));
+  log(`${label}：${alive().map(v=>`${nm(v)}→${nm(S.votes[v])}`).join('　')}`);
   log(`  ${label}結果：${Object.keys(t).sort((a,b)=>t[b]-t[a]).map(i=>`${nm(i)} ${t[i]}票`).join('、')}`);
   if(top.length>1&&!S.runoff){S.runoff=top;S.votes={};resetTimer();log(`同票のため決選投票：${top.map(nm).join('、')}`);return}
   const random=top.length>1,out=random?pick(top):top[0];
-  S.tied=random?top:null;S.executed=out;S.players[out].alive=false;S.players[out].death=`${S.day}日目に処刑`;
+  S.tied=random?top:null;S.execNote=null;S.executed=out;S.also=[];kill(out,`${S.day}日目に処刑`,'exec');
+  if(isRole(out,'wolfchild')){S.doubleAttack=true;log('人狼の子供が処刑されたため、今夜の襲撃は2回')}
   S.phase='exec';timer.end=null;
   log(`処刑：${nm(out)}${random?'（決選投票も同票のためランダム）':''}`);
+  if(!S.pending.length)logAlive();
 }
-function toNight(){S.phase='night';S.night={};log(`--- ${S.day}日目 夜 ---`)}
-const targets=kind=>alive().filter(i=>
-  kind==='attack'?S.players[i].role!=='wolf':
-  kind==='divine'?i!==holder('seer'):
-  i!==holder('guard')&&i!==S.lastGuard);
-const needed=()=>[['attack',true],['divine',living('seer')],['guard',living('guard')&&targets('guard').length>0]].filter(x=>x[1]).map(x=>x[0]);
+function toNight(){S.phase='night';S.night={};logH('[夜]')}
+// 夜の能力の選択キー（役職 → S.night のキー）。アンドロイドがコピーした能力は、キーの末尾に A を付ける
+const NIGHT_KEY={seer:'divine',guard:'guard',knights:'knight',counselor:'counsel',traper:'trap',illusionist:'illusion',spy:'block'};
+const blockedNow=()=>[S.night.block,S.night.blockA].filter(x=>x!==undefined).map(i=>S.players[i].role);
+const act=r=>living(r)&&!blockedNow().includes(r);   // その夜に能力を使える（生存かつ妨害されていない）
+// その夜に役職 r の能力を使う人。本来の役職の人と、コピーしたアンドロイド（妨害の対象外）
+const actors=r=>{
+  const k=NIGHT_KEY[r],out=[];
+  if(act(r))out.push({key:k,who:r==='knights'?-1:holder(r),android:false});
+  if(droidAct(r))out.push({key:k+'A',who:droid(),android:true});
+  return out;
+};
+const spyTargets=()=>alive().filter(i=>ROLE_DEFS[S.players[i].role].win===TEAM.HUMAN&&!S.blockedRoles.includes(S.players[i].role));
+const isTraitor=i=>{const p=S.players[i],d=ROLE_DEFS[p.role];return d.win===TEAM.WOLF&&d.count===TEAM.HUMAN&&p.win===undefined};   // 人狼陣営で、人数は人間として数える役職
+const targets=(kind,a)=>alive().filter(i=>{
+  const r=S.players[i].role,me=a?a.who:-1;
+  return kind==='attack'?!black(r):
+  kind==='attack2'?!black(r)&&i!==S.night.attack:
+  kind==='divine'||kind==='counsel'||kind==='illusion'?i!==me:
+  kind==='guard'?i!==me&&i!==(a.android?S.lastGuardA:S.lastGuard):
+  true;   // 騎士団（自分も可）・罠師
+});
+const needed=()=>{
+  const k=['attack'];
+  if(S.doubleAttack&&targets('attack2').length)k.push('attack2');
+  for(const a of actors('spy'))if(spyTargets().length)k.push(a.key);
+  for(const a of actors('seer'))k.push(a.key);
+  for(const a of actors('guard'))if(targets('guard',a).length)k.push(a.key);
+  for(const r of ['knights','counselor','traper'])for(const a of actors(r))k.push(a.key);
+  return k;
+};
 function toMorning(){
-  const {attack,divine,guard}=S.night;
-  log(`襲撃：人狼 → ${nm(attack)}`);
-  if(living('seer')){S.checked.push(divine);log(`占い：${nm(holder('seer'))} → ${nm(divine)}（${S.players[divine].role==='wolf'?'人狼':'人狼ではない'}）`)}
-  if(living('medium'))log(`霊能：${nm(holder('medium'))} → ${nm(S.executed)}（${S.players[S.executed].role==='wolf'?'人狼':'人狼ではない'}）`);
-  const g=living('guard')&&guard!==undefined?guard:null;
-  if(g!==null)log(`護衛：${nm(holder('guard'))} → ${nm(g)}`);
-  S.lastGuard=g;S.day++;
-  if(g===attack){S.victim=null;log('朝：犠牲者なし（護衛成功）')}
-  else{S.victim=attack;S.players[attack].alive=false;S.players[attack].death=`${S.day}日目の朝に襲撃で死亡`;log(`朝：${nm(attack)}が死亡`)}
+  const N=S.night,P=S.players,attacks=[N.attack,N.attack2].filter(x=>x!==undefined);
+  const who=a=>nm(a.who)+(a.android?'（アンドロイド）':'');
+  log(`襲撃：人狼 → ${attacks.map(nm).join('、')}`);
+  actors('spy').forEach(a=>{const b=N[a.key];if(b!==undefined)log(`妨害：${who(a)} → ${nm(b)}（${ROLES[P[b].role]}の能力）`)});
+  [N.block,N.blockA].filter(x=>x!==undefined).forEach(b=>{const r=P[b].role;if(!S.blockedRoles.includes(r))S.blockedRoles.push(r)});
+  const curses=[];
+  actors('seer').forEach(a=>{
+    const t=N[a.key];S.checked.push(t);
+    const c=P[t].alive&&isRole(t,'fox');if(c)curses.push(t);
+    log(`占い：${who(a)} → ${nm(t)}（${seenBlack(t)?'人狼':'人狼ではない'}${c?'／妖狐のため呪殺':''}）`);
+  });
+  if(act('medium'))log(`霊能：${nm(holder('medium'))} → ${nm(S.executed)}（${seenBlack(S.executed)?'人狼':'人狼ではない'}）`);
+  if(droidAct('medium'))log(`霊能：${nm(droid())}（アンドロイド） → ${nm(S.executed)}（${seenBlack(S.executed)?'人狼':'人狼ではない'}）`);
+  const guards=new Set();S.lastGuard=null;S.lastGuardA=null;
+  actors('guard').forEach(a=>{const t=N[a.key];if(t===undefined)return;guards.add(t);if(a.android)S.lastGuardA=t;else S.lastGuard=t;log(`護衛：${who(a)} → ${nm(t)}`)});
+  actors('knights').forEach(a=>{const t=N[a.key];if(t===undefined)return;guards.add(t);log(`護衛（騎士団${a.android?'・アンドロイド':''}）：${nm(t)}`)});
+  actors('illusionist').forEach(a=>{
+    const t=N[a.key];if(t===undefined||(a.android?S.illusionUsedA:S.illusionUsed))return;
+    log(`奇術：${who(a)} が襲撃先を ${nm(attacks[0])} → ${nm(t)} に変更`);attacks[0]=t;
+    if(a.android)S.illusionUsedA=true;else S.illusionUsed=true;
+  });
+  const traps=[];
+  actors('traper').forEach(a=>{const t=N[a.key];if(t===undefined)return;traps.push(t);log(`罠：${who(a)} → ${nm(t)}`)});
+  S.day++;S.deaths=[];
+  curses.forEach(c=>kill(c,`${S.day}日目の朝に呪殺`));
+  actors('counselor').forEach(a=>{
+    const t=N[a.key];if(t===undefined)return;
+    if(isTraitor(t)){P[t].win=TEAM.HUMAN;log(`カウンセラー：${who(a)} → ${nm(t)}（${ROLES[P[t].role]}を市民に改心）`)}
+    else if(black(P[t].role)){log(`カウンセラー：${who(a)} → ${nm(t)}（人狼に接触して死亡）`);kill(a.who,`${S.day}日目の朝に人狼に接触して死亡`)}
+    else log(`カウンセラー：${who(a)} → ${nm(t)}（変化なし）`);
+  });
+  attacks.forEach(t=>{
+    const ti=traps.indexOf(t);
+    if(ti>=0){
+      traps.splice(ti,1);
+      const w=alive().filter(i=>black(P[i].role));
+      if(w.length){const x=pick(w);log(`罠が発動：${nm(x)}が死亡`);kill(x,`${S.day}日目の朝に罠にかかって死亡`)}
+    }
+    if(guards.has(t))log(`朝：${nm(t)}への襲撃は護衛により無効`);
+    else if(isRole(t,'fox'))log(`朝：襲撃は妖狐（${nm(t)}）に無効`);
+    else if(isRole(t,'tough')){P[t].doom=S.day+1;log(`朝：タフガイ（${nm(t)}）は襲撃に耐えた。${S.day+1}日目の朝に死亡する`)}
+    else kill(t,`${S.day}日目の朝に襲撃で死亡`,'attack');
+  });
+  alive().filter(i=>isRole(i,'tough')&&P[i].doom===S.day).forEach(i=>kill(i,`${S.day}日目の朝にタフガイの傷で死亡`));
+  S.doubleAttack=false;
+  log(S.deaths.length?`朝（${S.day}日目）：${S.deaths.map(nm).join('、')}が死亡`:`朝（${S.day}日目）：犠牲者なし`);
+  if(!S.pending.length)logAlive();
   S.phase='morning';
 }
 
 /* ---------- 画面 ---------- */
-const status=()=>`<section><h2>生存状況（生存 ${alive().length}人／うち人狼 ${alive().filter(i=>S.players[i].role==='wolf').length}人）</h2>${S.players.map(p=>`<div class="row"><span class="${p.alive?'':'dead'}">${esc(p.name)}</span><span class="${p.role==='wolf'?'wolf':''}">${ROLES[p.role]}<span class="sub">${p.alive?'':'　'+p.death}</span></span></div>`).join('')}</section>`;
-const logBox=()=>`<section><details id="logd" ${logOpen?'open':''}><summary>ゲームログ</summary><pre>${esc(S.log.join('\n'))}</pre></details></section>`;
-const choose=(kind,list)=>`<div class="btns">${list.map(i=>`<button data-act="night" data-k="${kind}" data-v="${i}" class="${S.night[kind]===i?'on':''}" aria-pressed="${S.night[kind]===i}">${esc(nm(i))}${kind==='divine'&&S.checked.includes(i)?'（占い済）':''}</button>`).join('')}</div>`;
-const verdict=i=>S.players[i].role==='wolf'?'<span class="wolf">人狼です</span>':'<span class="ok">人狼ではありません</span>';
+const status=()=>`<section><h2>生存状況（生存 ${alive().length}人／うち人狼陣営 ${alive().filter(i=>black(S.players[i].role)).length}人）</h2>${S.players.map(p=>`<div class="row"><span class="${p.alive?'':'dead'}">${esc(p.name)}</span><span class="${black(p.role)?'wolf':''}">${ROLES[p.role]}${p.as?'（'+ROLES[p.as]+'をコピー）':''}${p.revealed?'（公開）':''}${p.win?'（改心）':''}<span class="sub">${p.alive?'':'　'+p.death}</span></span></div>`).join('')}</section>`;
+const logBox=()=>`<section><details id="logd" ${logOpen?'open':''}><summary>ゲームログ</summary><pre>${esc(fmtLog().join('\n'))}</pre></details></section>`;
+const choose=(kind,list)=>`<div class="btns">${list.map(i=>`<button data-act="night" data-k="${kind}" data-v="${i}" class="${S.night[kind]===i?'on':''}" aria-pressed="${S.night[kind]===i}">${esc(nm(i))}${kind.startsWith('divine')&&S.checked.includes(i)?'（占い済）':''}</button>`).join('')}</div>`;
+const verdict=i=>seenBlack(i)?'<span class="wolf">人狼です</span>':'<span class="ok">人狼ではありません</span>';
+const sel=(key,list,label)=>`<select id="pk-${key}" data-pick="${key}" aria-label="${label}"><option value="">選択</option>${list.map(i=>`<option value="${i}" ${S.pick[key]==i?'selected':''}>${esc(nm(i))}</option>`).join('')}</select>`;
+const hasPick=key=>S.pick[key]!==undefined&&S.pick[key]!=='';
+// 役職公開で使う能力（独裁者）。昼と投票中に表示する
+const revealBox=()=>{
+  const ds=alive().filter(i=>isRole(i,'dictator')&&!S.players[i].used);
+  const bs=alive().filter(i=>isRole(i,'double'));
+  if(!ds.length&&!bs.length)return '';
+  return `<section><h2>役職公開</h2>${bs.map(b=>`<p class="sub"><b>${esc(nm(b))}</b>（影武者）が公開して、処刑対象を自分にします。</p><button data-act="double" data-v="${b}">${esc(nm(b))}が公開して処刑される</button>`).join('')}${ds.map(d=>`<p class="sub"><b>${esc(nm(d))}</b>（独裁者）が公開して、投票を無視し1人を処刑します（1回のみ）。</p><div class="vote"><span>${esc(nm(d))}</span><span aria-hidden="true">→</span>${sel('dict'+d,alive().filter(i=>i!==d),esc(nm(d))+'の指名先')}</div><button data-act="dictator" data-v="${d}" ${hasPick('dict'+d)?'':'disabled'}>公開して処刑する</button>`).join('')}</section>`;
+};
+// 死亡時に役職公開する能力（ハンター）。処刑後と朝に、解決するまで表示する
+const pendingBox=()=>{
+  const h=S.pending[0];
+  if(h===undefined)return '';
+  return `<section><h2>ハンターが役職公開</h2><p><b>${esc(nm(h))}</b>さんが死亡しました。道連れにする人を選んでください。</p><div class="vote"><span>${esc(nm(h))}</span><span aria-hidden="true">→</span>${sel('hunter'+h,alive(),esc(nm(h))+'の道連れ先')}</div><div class="btns"><button data-act="hunter" data-v="${h}" ${hasPick('hunter'+h)?'':'disabled'}>道連れにする</button><button data-act="hunterNone" data-v="${h}">道連れなし</button></div></section>`;
+};
 const pretend='<p class="sub">該当者は死亡しています。正体がばれないよう、呼びかけるふりをしてください。</p>';
+const jammed='<p class="warn">スパイに妨害されました。今夜は能力を使えません。</p>';
 function nightRole(role,title,body){
-  if(holder(role)<0)return '';
-  return `<section><h2>${title}（${esc(nm(holder(role)))}）</h2>${living(role)?body():pretend}</section>`;
+  const hs=S.players.filter(p=>p.role===role);
+  if(!hs.length)return '';
+  return `<section><h2>${title}（${hs.map(p=>esc(p.name)).join('、')}）</h2>${!living(role)?pretend:blockedNow().includes(role)?jammed:body()}</section>`;
 }
+const NIGHT_TITLE={spy:'スパイ',seer:'占い師',medium:'霊能者',guard:'狩人',knights:'騎士団',counselor:'カウンセラー',traper:'罠師',illusionist:'奇術師'};
+const NIGHT_BODY={
+  spy:a=>spyTargets().length?'<p class="sub">能力を妨害する人を選びます。同じ役職は1回までです。</p>'+choose(a.key,spyTargets()):'<p class="sub">妨害できる役職が残っていません。</p>',
+  seer:a=>choose(a.key,targets('divine',a))+(S.night[a.key]===undefined?'':`<p class="big">${verdict(S.night[a.key])}</p>`),
+  medium:()=>`<p>処刑された<b>${esc(nm(S.executed))}</b>さんは${verdict(S.executed)}。</p>`,
+  guard:a=>{const l=a.android?S.lastGuardA:S.lastGuard;return choose(a.key,targets('guard',a))+(l===null?'':`<p class="sub">前の夜に守った${esc(nm(l))}さんは選べません。</p>`)},
+  knights:a=>'<p class="sub">騎士団全員で1人を守ります。連続でも自分でも選べます。</p>'+choose(a.key,targets('knight',a)),
+  counselor:a=>choose(a.key,targets('counsel',a)),
+  traper:a=>'<p class="sub">選んだ人を人狼が襲撃すると、人狼が1人死にます。</p>'+choose(a.key,targets('trap',a)),
+  illusionist:a=>(a.android?S.illusionUsedA:S.illusionUsed)?'<p class="sub">能力は使用済みです。</p>':'<p class="sub">使うと人狼の襲撃先を操れます（ゲーム中1回）。使わないときは選ばずに進めます。もう一度押すと取り消せます。</p>'+choose(a.key,targets('illusion',a)),
+};
+// 夜の能力の欄。本来の役職の人の欄と、その能力をコピーしたアンドロイドの欄
+function nightSection(r){
+  let h=nightRole(r,NIGHT_TITLE[r],()=>NIGHT_BODY[r]({key:NIGHT_KEY[r],who:r==='knights'?-1:holder(r),android:false}));
+  const d=droid();
+  if(d>=0&&S.players[d].as===r)h+=`<section><h2>アンドロイド（${esc(nm(d))}）：${NIGHT_TITLE[r]}の能力</h2>${S.players[d].alive?NIGHT_BODY[r]({key:(NIGHT_KEY[r]||'')+'A',who:d,android:true}):pretend}</section>`;
+  return h;
+}
+const droidBox=()=>{
+  const d=droid();if(d<0)return '';
+  const a=S.players[d];
+  return `<section><h2>アンドロイド（${esc(a.name)}）</h2><p class="sub">能力をコピーする人を選びます。その人が襲撃または処刑されると、アンドロイドも死亡します。</p><div class="btns">${alive().filter(i=>i!==d).map(i=>`<button data-act="droidCopy" data-v="${i}" class="${a.src===i?'on':''}" aria-pressed="${a.src===i}">${esc(nm(i))}</button>`).join('')}</div>${a.as?`<p class="sub">${esc(nm(a.src))}（${ROLES[a.as]}）の能力をコピーしました。</p>`:'<p class="warn">コピーする人を選んでください。</p>'}</section>`;
+};
 function gameBody(){
   const p=S.phase;
   if(p==='night0'){
-    const wolves=S.players.filter(x=>x.role==='wolf').map(x=>esc(x.name)).join('、');
+    const wolves=S.players.filter(x=>black(x.role)).map(x=>esc(x.name)).join('、');
     return `<section><h2>人狼の顔合わせ</h2><p>人狼は<b class="wolf">${wolves}</b>です。この夜は襲撃しません。</p></section>
 ${nightRole('seer','占い師',()=>`<p><b>${esc(nm(S.first))}</b>さんは<span class="ok">人狼ではありません</span>と伝えてください。</p>`)}
-<button class="main" data-act="day1">朝にする</button>`;
+${S.players.filter(x=>x.role==='god').map(x=>`<section><h2>神様（${esc(x.name)}）</h2><p>ゲーム開始時に、このGM画面を見せてください。全員の役職は下の生存状況に出ています。</p></section>`).join('')}
+${droidBox()}
+<button class="main" data-act="day1" ${droid()>=0&&!S.players[droid()].as?'disabled':''}>朝にする</button>`;
   }
-  if(p==='morning')return `<section><h2>${S.day}日目の朝</h2><p class="big">${S.victim===null?'昨夜の犠牲者はいません':esc(nm(S.victim))+'さんが無残な姿で発見されました'}</p></section>
-<button class="main" data-act="${winner()?'finish':'toDay'}">${winner()?'勝敗を確定する':'議論を始める'}</button>`;
-  if(p==='day')return timerBox('議論')+'<button class="main" data-act="toVote">投票に進む</button>';
+  if(p==='morning')return `<section><h2>${S.day}日目の朝</h2><p class="big">${S.deaths.length?S.deaths.map(i=>esc(nm(i))).join('、')+'さんが無残な姿で発見されました':'昨夜の犠牲者はいません'}</p></section>
+${pendingBox()}<button class="main" data-act="${winner()?'finish':'toDay'}" ${S.pending.length?'disabled':''}>${winner()?'勝敗を確定する':'議論を始める'}</button>`;
+  if(p==='day')return timerBox('議論')+revealBox()+'<button class="main" data-act="toVote">投票に進む</button>';
   if(p==='vote'){
     const t=tally(),done=alive().every(i=>S.votes[i]!==undefined);
     const count=Object.keys(t).sort((x,y)=>t[y]-t[x]).map(i=>`${esc(nm(i))} <b>${t[i]}票</b>`).join('、');
-    return `${timerBox('投票')}
+    return `${timerBox('投票')}${revealBox()}
 <section><h2>${S.runoff?'決選投票：'+S.runoff.map(i=>esc(nm(i))).join('、'):'投票先'}</h2>
 ${alive().map(v=>`<div class="vote"><span>${esc(nm(v))}</span><span aria-hidden="true">→</span><select id="vote${v}" data-voter="${v}" aria-label="${esc(nm(v))}の投票先"><option value="">選択</option>${candidates(v).map(i=>`<option value="${i}" ${S.votes[v]===i?'selected':''}>${esc(nm(i))}</option>`).join('')}</select></div>`).join('')}
 <p>${count||'<span class="sub">まだ投票がありません</span>'}</p></section>
 <button class="main" data-act="closeVote" ${done?'':'disabled'}>投票を締め切る</button>`;
   }
-  if(p==='exec')return `<section><h2>投票結果</h2><p class="big">${esc(nm(S.executed))}さんが処刑されます</p>${S.tied?`<p class="sub">決選投票も同票だったため、${S.tied.map(i=>esc(nm(i))).join('、')}からランダムに選びました。</p>`:''}</section>
-<button class="main" data-act="${winner()?'finish':'toNight'}">${winner()?'勝敗を確定する':'夜に進む'}</button>`;
+  if(p==='exec')return `<section><h2>投票結果</h2><p class="big">${esc(nm(S.executed))}さんが処刑されます</p>${S.execNote?`<p class="sub">${esc(S.execNote)}</p>`:''}${S.also&&S.also.length?`<p class="sub">コピー元の処刑に伴い、${S.also.map(i=>esc(nm(i))).join('、')}（アンドロイド）も死亡します。</p>`:''}${S.tied?`<p class="sub">決選投票も同票だったため、${S.tied.map(i=>esc(nm(i))).join('、')}からランダムに選びました。</p>`:''}</section>
+${pendingBox()}<button class="main" data-act="${winner()?'finish':'toNight'}" ${S.pending.length?'disabled':''}>${winner()?'勝敗を確定する':'夜に進む'}</button>`;
   const ready=needed().every(k=>S.night[k]!==undefined);
-  return `<section><h2>人狼の襲撃先</h2>${choose('attack',targets('attack'))}</section>
-${nightRole('seer','占い師',()=>choose('divine',targets('divine'))+(S.night.divine===undefined?'':`<p class="big">${verdict(S.night.divine)}</p>`))}
-${nightRole('medium','霊能者',()=>`<p>処刑された<b>${esc(nm(S.executed))}</b>さんは${verdict(S.executed)}。</p>`)}
-${nightRole('guard','狩人',()=>choose('guard',targets('guard'))+(S.lastGuard===null?'':`<p class="sub">前の夜に守った${esc(nm(S.lastGuard))}さんは選べません。</p>`))}
+  const two=S.doubleAttack;
+  return `<section><h2>人狼の襲撃先${two?'（2回）':''}</h2>${two?'<p class="warn">人狼の子供が処刑されたため、今夜は襲撃が2回です。</p><p class="sub">1回目</p>':''}${choose('attack',targets('attack'))}${two?'<p class="sub">2回目</p>'+choose('attack2',targets('attack2')):''}</section>
+${['spy','seer','medium','guard','knights','counselor','traper','illusionist'].map(nightSection).join('\n')}
 <button class="main" data-act="toMorning" ${ready?'':'disabled'}>朝にする</button>`;
 }
 function render(){
@@ -213,8 +403,8 @@ ${gameBody()}${status()}${logBox()}<div class="btns">${quit}</div>`;
   }else{
     const special=S.players.filter(p=>p.role!=='villager');
     h=`<header><h1>ゲーム終了</h1><span class="btns">${back}</span></header>
-<section><p class="big ${S.winner==='人狼陣営'?'wolf':'ok'}">${S.winner}の勝利</p></section>
-<section><h2>役職持ちプレイヤー</h2>${KEYS.filter(k=>k!=='villager').flatMap(k=>special.filter(p=>p.role===k)).map(p=>`<div class="row"><span class="${p.role==='wolf'?'wolf':''}">${ROLES[p.role]}</span><b>${esc(p.name)}</b></div>`).join('')}</section>
+<section><p class="big ${S.winner===TEAM.WOLF?'wolf':'ok'}">${teamName(S.winner)}の勝利</p><p class="sub" style="text-align:center">勝者：${winners().map(p=>esc(winLabel(p))).join('、')}</p></section>
+<section><h2>役職持ちプレイヤー</h2>${KEYS.filter(k=>k!=='villager').flatMap(k=>special.filter(p=>p.role===k)).map(p=>`<div class="row"><span class="${black(p.role)?'wolf':''}">${ROLES[p.role]}</span><b>${esc(p.name)}</b></div>`).join('')}</section>
 ${status()}${logBox()}
 <button class="main" data-act="export">ログを.txtで保存</button>
 <div class="btns"><button data-act="rematch">同じメンバーで再戦</button><button data-act="clear">新しいメンバーで始める</button></div>`;
@@ -222,11 +412,30 @@ ${status()}${logBox()}
   $('app').innerHTML=h;
   scrollTo(0,y);
 }
+function buildExportText(){
+  const fmt=t=>new Date(t).toLocaleString('ja-JP');
+  const st=S.startedAt,en=S.endedAt||Date.now();
+  const win=winners();
+  return [
+    '人狼ゲームログ',
+    st?`開始：${fmt(st)}　終了：${fmt(en)}（約${Math.max(1,Math.round((en-st)/60000))}分）`:fmt(en),
+    '',
+    '【結果】',
+    `勝利：${teamName(S.winner)}`,
+    `勝者：${win.map(winLabel).join('、')}`,
+    `${S.players.length}人　${S.day}日目に決着`,
+    '',
+    '【プレイヤー】（★は勝者）',
+    ...S.players.map(p=>`${win.includes(p)?'★':'　'}${p.name}　${ROLES[p.role]}${p.as?'（'+ROLES[p.as]+'をコピー）':''}${p.win?'（改心）':''}　${p.alive?'生存':p.death}`),
+    '',
+    '【経過】',
+    ...fmtLog()
+  ].join('\r\n');
+}
 function exportText(){
-  const lines=['人狼ゲームログ',new Date().toLocaleString('ja-JP'),'',`勝利：${S.winner}`,'','【プレイヤー】',...S.players.map(p=>`${p.name}：${ROLES[p.role]}（${p.alive?'生存':p.death}）`),'','【進行】',...S.log];
   const d=new Date(),z=n=>String(n).padStart(2,'0');
   const a=document.createElement('a');
-  a.href=URL.createObjectURL(new Blob(['﻿'+lines.join('\r\n')],{type:'text/plain;charset=utf-8'}));
+  a.href=URL.createObjectURL(new Blob(['\ufeff'+buildExportText()],{type:'text/plain;charset=utf-8'}));
   a.download=`jinro-log-${d.getFullYear()}${z(d.getMonth()+1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.txt`;
   document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
@@ -238,9 +447,30 @@ const ACT={
   preset:()=>{S.custom=false;applyPreset()},
   shuffle:()=>{const d=KEYS.flatMap(k=>Array(S.counts[k]).fill(k));for(let i=d.length-1;i>0;i--){const j=rand(i+1);[d[i],d[j]]=[d[j],d[i]]}S.assign=d},
   start, undo,
-  day1:step(()=>{S.victim=null;log('--- 1日目 朝 ---');toDay()}),
+  day1:step(()=>{S.deaths=[];if(S.first!==null&&S.first!==undefined)log(`初日占い：${nm(holder('seer'))} → ${nm(S.first)}（人狼ではない）`);toDay()}),
   toDay:step(toDay), toVote:step(toVote), closeVote:step(closeVote), toNight:step(toNight), toMorning:step(toMorning), finish:step(finish),
-  night:(v,el)=>{snap();S.night[el.dataset.k]=+v},
+  dictator:v=>{snap();const d=+v,t=+S.pick['dict'+d];
+    S.players[d].used=true;S.players[d].revealed=true;
+    log(`役職公開：${nm(d)}（独裁者）が${nm(t)}を指名。投票は無視`);
+    S.votes={};S.runoff=null;S.tied=null;S.execNote=`独裁者 ${nm(d)} の指名による処刑です。`;
+    S.executed=t;S.also=[];kill(t,`${S.day}日目に処刑（独裁者の指名）`,'exec');S.phase='exec';timer.end=null;log(`処刑：${nm(t)}`);if(!S.pending.length)logAlive()},
+  double:v=>{snap();const d=+v;
+    S.players[d].revealed=true;
+    log(`役職公開：${nm(d)}（影武者）が処刑対象を自分にする。投票は無視`);
+    S.votes={};S.runoff=null;S.tied=null;S.execNote=`影武者 ${nm(d)} の公開による処刑です。`;
+    S.executed=d;S.also=[];kill(d,`${S.day}日目に処刑（影武者の公開）`,'exec');S.phase='exec';timer.end=null;log(`処刑：${nm(d)}`);if(!S.pending.length)logAlive()},
+  hunter:v=>{snap();const h=+v,t=+S.pick['hunter'+h];
+    S.players[h].revealed=true;log(`役職公開：${nm(h)}（ハンター）の道連れ → ${nm(t)}`);
+    S.pending.shift();kill(t,`${S.day}日目に${nm(h)}（ハンター）の道連れで死亡`);if(!S.pending.length)logAlive()},
+  hunterNone:v=>{snap();S.players[+v].revealed=true;log(`役職公開：${nm(+v)}（ハンター）は道連れなし`);S.pending.shift();if(!S.pending.length)logAlive()},
+  night:(v,el)=>{snap();const k=el.dataset.k,i=+v;
+    if((k==='illusion'||k==='illusionA')&&S.night[k]===i)delete S.night[k];else S.night[k]=i;
+    if(k==='attack'&&S.night.attack2===i)delete S.night.attack2;
+    if((k==='block'||k==='blockA')&&NIGHT_KEY[S.players[i].role])delete S.night[NIGHT_KEY[S.players[i].role]]},
+  droidCopy:v=>{snap();const d=droid(),t=+v,a=S.players[d];
+    a.as=S.players[t].role;a.src=t;
+    log(`コピー：${a.name}（アンドロイド） → ${nm(t)}（${ROLES[a.as]}）`);
+    if(S.first!==null&&(seenBlack(S.first)||isRole(S.first,'fox'))){S.first=firstPick();S.checked=[S.first]}},
   tToggle:()=>{unlock();if(timer.end)timer={remain:left(),end:null};else{const r=left()||(S.phase==='vote'?S.voteSec:S.discSec);timer={remain:r,end:Date.now()+r*1000}}},
   tAdd:()=>{if(timer.end)timer.end+=30000;else timer.remain+=30},
   tReset:resetTimer,
@@ -270,12 +500,13 @@ $('app').addEventListener('change',e=>{
     if(t.value==='')delete S.votes[t.dataset.voter];else S.votes[t.dataset.voter]=+t.value;
     save();render();$(t.id).focus({preventScroll:true});return;
   }
+  if(t.dataset.pick!==undefined){S.pick[t.dataset.pick]=t.value;save();render();$(t.id).focus({preventScroll:true});return}
   if(t.dataset.i!==undefined){const n=names().length;S.assign=Array.from({length:n},(_,i)=>S.assign[i]||'');S.assign[+t.dataset.i]=t.value}
   else if(t.id==='discSec'||t.id==='voteSec')S[t.id]=Math.max(10,Math.floor(+t.value)||10);
   else return;
   save();$('rest').innerHTML=setupRest();
 });
-$('app').addEventListener('toggle',e=>{if(e.target.id==='logd')logOpen=e.target.open},true);
+$('app').addEventListener('toggle',e=>{if(e.target.id==='logd')logOpen=e.target.open;if(e.target.id==='spd')specialOpen=e.target.open},true);
 load();render();
 </script>
 </body>
